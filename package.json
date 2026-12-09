@@ -1,0 +1,9 @@
+{
+  "name": "job-radar",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:workflow": "node scripts/build-workflow.mjs"
+  },
+  "engines": { "node": ">=22" }
+}

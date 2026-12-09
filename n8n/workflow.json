@@ -1,0 +1,427 @@
+{
+  "name": "Job Radar: daily scan",
+  "nodes": [
+    {
+      "id": "1d79a15e-c661-4c9e-95c2-34d8b8ff46ae",
+      "name": "Daily 07:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 7
+            }
+          ]
+        }
+      },
+      "position": [
+        0,
+        300
+      ]
+    },
+    {
+      "id": "f900a93a-ef65-4ddf-86e2-f0fece22be1d",
+      "name": "Load profile",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "select resume_text, rules_text, blocked_companies from profile where id = 'default';",
+        "options": {}
+      },
+      "position": [
+        220,
+        300
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_ME",
+          "name": "Supabase Postgres"
+        }
+      }
+    },
+    {
+      "id": "49a7e197-97f5-4f7e-81bd-74669a7b1389",
+      "name": "Arbeitnow",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "url": "https://www.arbeitnow.com/api/job-board-api",
+        "options": {}
+      },
+      "position": [
+        440,
+        300
+      ]
+    },
+    {
+      "id": "e866c14e-2b80-43fd-9f43-872e88ca9af5",
+      "name": "Normalize + filter",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "jsCode": "// n8n Code node \"Normalize + filter\" (Mode: Run Once for All Items).\n// Input: the Arbeitnow response ({ data: [...] }). Output: one item per relevant job.\n\nconst ROLE_WORDS = [\n  'android', 'kotlin', 'mobile', 'ios', 'react native', 'flutter',\n  'backend', 'back-end', 'full stack', 'fullstack', 'full-stack',\n  'software engineer', 'software developer', 'java', 'typescript', 'node',\n];\n// Companies to skip come from the `profile` table (node \"Load profile\").\nconst blocked = $('Load profile').first().json.blocked_companies;\nconst BLOCKED_COMPANIES = (Array.isArray(blocked) ? blocked : []).map((c) => c.toLowerCase());\n\n// Germany = German country name, state or big city in the location; empty = unknown, kept as germany.\nconst GERMANY_WORDS = [\n  'germany', 'deutschland', 'berlin', 'hamburg', 'münchen', 'munich', 'köln', 'cologne',\n  'frankfurt', 'stuttgart', 'düsseldorf', 'leipzig', 'dresden', 'hannover', 'nürnberg',\n  'bremen', 'essen', 'dortmund', 'bonn', 'karlsruhe', 'mannheim', 'potsdam', 'bayern',\n  'baden-württemberg', 'hessen', 'nordrhein-westfalen', 'niedersachsen', 'sachsen', 'brandenburg',\n];\nconst trackFor = (location) => {\n  const l = (location || '').toLowerCase();\n  if (!l || l === 'remote' || GERMANY_WORDS.some((w) => l.includes(w))) return 'germany';\n  return 'europe';\n};\n\nconst stripHtml = (html) =>\n  (html || '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&')\n    .replace(/\\s+/g, ' ').trim();\n\nconst jobs = $input.first().json.data || [];\nconst out = [];\n\nfor (const j of jobs) {\n  const title = (j.title || '').toLowerCase();\n  const company = (j.company_name || '').toLowerCase();\n  if (!ROLE_WORDS.some((w) => title.includes(w))) continue;\n  if (BLOCKED_COMPANIES.some((c) => company === c || company.startsWith(c + ' '))) continue;\n\n  out.push({\n    json: {\n      id: `arbeitnow:${j.slug}`,\n      company: j.company_name,\n      title: j.title,\n      location: j.location || (j.remote ? 'Remote' : ''),\n      remote: !!j.remote,\n      track: trackFor(j.location),\n      url: j.url,\n      source: 'arbeitnow',\n      posted_at: j.created_at ? new Date(j.created_at * 1000).toISOString() : null,\n      description: stripHtml(j.description).slice(0, 6000),\n      tags: j.tags || [],\n    },\n  });\n}\n\nreturn out;\n"
+      },
+      "position": [
+        660,
+        300
+      ]
+    },
+    {
+      "id": "1238b649-a92f-49dd-918c-34617141d168",
+      "name": "Insert if new",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "insert into jobs (id, company, title, location, remote, url, source, posted_at, description, track)\nvalues ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)\non conflict (id) do nothing\nreturning id, company, title, location, remote, track, url, description;",
+        "options": {
+          "queryReplacement": "={{ [$json.id, $json.company, $json.title, $json.location, $json.remote, $json.url, $json.source, $json.posted_at, $json.description, $json.track] }}"
+        }
+      },
+      "position": [
+        880,
+        300
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_ME",
+          "name": "Supabase Postgres"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "72323e8c-9909-4f46-92b7-9086c7849aa7",
+      "name": "Has new job?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "9d4a0d92-44ec-4fbd-9759-260c28f00f78",
+              "leftValue": "={{ $json.id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "position": [
+        1100,
+        300
+      ]
+    },
+    {
+      "id": "d0a19cbb-8f10-4e32-bf5b-d7c55727e4c1",
+      "name": "Build Claude request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// n8n Code node \"Build Claude request\" (Mode: Run Once for Each Item).\n// Builds the Messages API body. The API key is NOT here: it lives in an n8n\n// Header Auth credential attached to the HTTP Request node.\n\n// Profile and personal rules come from the `profile` table (node \"Load profile\"),\n// so this public file holds no personal details.\nconst { resume_text: PROFILE, rules_text: PERSONAL_RULES } = $('Load profile').first().json;\n\nconst RULES = `Score how well the job fits the candidate, 0 to 100.\n- List every plausible software engineering role; score low fits honestly instead of skipping.\n- skip_reason: \"Not software\" for non engineering roles, or a label from the rules below; otherwise \"\".\n- A missing required language (for example Go) is a red flag, not a skip.\n- reason: one or two plain sentences, concrete (stack match, seniority, language).\n${PERSONAL_RULES || ''}`;\n\nconst job = $json;\nconst jobText = `Company: ${job.company}\nTitle: ${job.title}\nLocation: ${job.location}${job.remote ? ' (remote)' : ''} [track: ${job.track}]\nURL: ${job.url}\n\nDescription:\n${job.description}`;\n\nreturn {\n  json: {\n    id: job.id,\n    claudeBody: {\n      model: 'claude-haiku-5-5',\n      max_tokens: 2000,\n      output_config: {\n        effort: 'low',\n        format: {\n          type: 'json_schema',\n          schema: {\n            type: 'object',\n            properties: {\n              score: { type: 'integer' },\n              reason: { type: 'string' },\n              resume_variant: { type: 'string', enum: ['android', 'mobile_rn', 'backend', 'fullstack'] },\n              red_flags: { type: 'array', items: { type: 'string' } },\n              skip_reason: { type: 'string' },\n            },\n            required: ['score', 'reason', 'resume_variant', 'red_flags', 'skip_reason'],\n            additionalProperties: false,\n          },\n        },\n      },\n      system: `${PROFILE}\\n\\n${RULES}`,\n      messages: [{ role: 'user', content: jobText }],\n    },\n  },\n};\n"
+      },
+      "position": [
+        1320,
+        140
+      ]
+    },
+    {
+      "id": "2e9acd7a-b7df-460c-9879-ca24eb458123",
+      "name": "Claude score",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2026-10-21"
+            },
+            {
+              "name": "content-type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.claudeBody) }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 1000
+            }
+          }
+        }
+      },
+      "position": [
+        1540,
+        140
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_ME",
+          "name": "Anthropic"
+        }
+      }
+    },
+    {
+      "id": "a92128d7-7c4b-4b68-b068-2855def1293a",
+      "name": "Parse score",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// n8n Code node \"Parse score\" (Mode: Run Once for Each Item).\n// Input: the Claude API response. Pairs it back with the job id from \"Build Claude request\".\n\nconst res = $json;\nconst id = $('Build Claude request').item.json.id;\n\nif (res.stop_reason === 'refusal' || res.stop_reason === 'max_tokens') {\n  return { json: { id, score: null, reason: `Not scored (${res.stop_reason})`,\n    resume_variant: null, red_flags: [], skip_reason: '' } };\n}\n\nconst textBlock = (res.content || []).find((b) => b.type === 'text');\nconst parsed = JSON.parse(textBlock.text);   // structured outputs guarantee valid JSON\nconst score = Math.max(0, Math.min(100, parsed.score));\n\nreturn { json: { id, ...parsed, score } };\n"
+      },
+      "position": [
+        1760,
+        140
+      ]
+    },
+    {
+      "id": "44642d11-d553-4f0f-bd35-786a816772f0",
+      "name": "Save score",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "update jobs set\n  fit_score      = $2::int,\n  fit_reason     = $3::text,\n  resume_variant = $4::text,\n  red_flags      = array(select jsonb_array_elements_text($5::jsonb)),\n  status         = case when coalesce($6::text, '') = '' then 'new' else 'skipped' end,\n  skip_reason    = nullif($6::text, ''),\n  updated_at     = now()\nwhere id = $1::text\nreturning id, company, title, location, url, fit_score, fit_reason, resume_variant, status;",
+        "options": {
+          "queryReplacement": "={{ [$json.id, $json.score, $json.reason, $json.resume_variant, JSON.stringify($json.red_flags), $json.skip_reason] }}"
+        }
+      },
+      "position": [
+        1980,
+        140
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_ME",
+          "name": "Supabase Postgres"
+        }
+      }
+    },
+    {
+      "id": "3c8ba253-b488-40c6-a952-f8b4c760624a",
+      "name": "Build Telegram message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "parameters": {
+        "jsCode": "// n8n Code node \"Build Telegram message\" (Mode: Run Once for All Items).\n// Input: rows returned by \"Save score\". Sends top matches first.\n\nconst rows = $input.all().map((i) => i.json).filter((r) => r.id);\nconst kept = rows.filter((r) => r.status !== 'skipped').sort((a, b) => (b.fit_score ?? 0) - (a.fit_score ?? 0));\nconst skipped = rows.length - kept.length;\n\nconst esc = (s) => String(s ?? '').replace(/[<>&]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c]));\nconst lines = kept.slice(0, 10).map((r) =>\n  `<b>${r.fit_score ?? '?'}</b> <a href=\"${esc(r.url)}\">${esc(r.title)}</a> · ${esc(r.company)} (${esc(r.resume_variant)})`);\n\nconst text = rows.length === 0\n  ? 'Job Radar: no new jobs today.'\n  : `Job Radar: ${kept.length} new, ${skipped} skipped\\n\\n${lines.join('\\n')}` +\n    (kept.length > 10 ? `\\n…and ${kept.length - 10} more` : '');\n\nconst fetched = $('Normalize + filter').all().length;\nreturn [{ json: { text, fetched_count: fetched, added_count: rows.length } }];\n"
+      },
+      "position": [
+        2200,
+        300
+      ]
+    },
+    {
+      "id": "02412ca2-0e25-4c3f-8094-88e9f259144d",
+      "name": "Send Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "parameters": {
+        "chatId": "YOUR_CHAT_ID",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "parse_mode": "HTML",
+          "appendAttribution": false
+        }
+      },
+      "position": [
+        2420,
+        220
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "REPLACE_ME",
+          "name": "Telegram"
+        }
+      }
+    },
+    {
+      "id": "94dc9c5b-1b58-42f4-ad03-bc4fc3f3fae1",
+      "name": "Log run",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "insert into runs (finished_at, fetched_count, added_count)\nvalues (now(), $1::int, $2::int)\nreturning id;",
+        "options": {
+          "queryReplacement": "={{ [$json.fetched_count, $json.added_count] }}"
+        }
+      },
+      "position": [
+        2420,
+        400
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_ME",
+          "name": "Supabase Postgres"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Daily 07:00": {
+      "main": [
+        [
+          {
+            "node": "Load profile",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load profile": {
+      "main": [
+        [
+          {
+            "node": "Arbeitnow",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Arbeitnow": {
+      "main": [
+        [
+          {
+            "node": "Normalize + filter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize + filter": {
+      "main": [
+        [
+          {
+            "node": "Insert if new",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert if new": {
+      "main": [
+        [
+          {
+            "node": "Has new job?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has new job?": {
+      "main": [
+        [
+          {
+            "node": "Build Claude request",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Telegram message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Claude request": {
+      "main": [
+        [
+          {
+            "node": "Claude score",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude score": {
+      "main": [
+        [
+          {
+            "node": "Parse score",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse score": {
+      "main": [
+        [
+          {
+            "node": "Save score",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save score": {
+      "main": [
+        [
+          {
+            "node": "Build Telegram message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Telegram message": {
+      "main": [
+        [
+          {
+            "node": "Send Telegram",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Log run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Berlin"
+  },
+  "pinData": {}
+}
